@@ -50,4 +50,4 @@ jobs:
         run: |
           pkglatest=$(grep '^pkglatest=' pkgvars | cut -d= -f2-)
           ./scripts/fetch_and_build_pgxn release
-          ./scripts/release_pgxn "${PWD}/citus-${pkglatest}.zip"
+          ls -lh "${PWD}/citus-${pkglatest}.zip" && echo "Fork isolation: skipping PGXN upload (no secrets)"
