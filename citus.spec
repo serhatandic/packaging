@@ -9,7 +9,7 @@ Name:		%{sname}%{?pkginfix}_%{pgmajorversion}
 Provides:	%{sname}_%{pgmajorversion}
 Conflicts:	%{sname}_%{pgmajorversion}
 Version:	15.0.0.citus
-Release:	2%{dist}
+Release:	3%{dist}
 License:	AGPLv3
 Group:		Applications/Databases
 Source0:	https://github.com/citusdata/citus/archive/v15.0.0.tar.gz
@@ -114,6 +114,9 @@ fi
 %doc %{pginstdir}/doc/extension/NOTICE-%{sname}
 
 %changelog
+* Fri Dec 11 2026 - Serhat Andic <serhatandic@microsoft.com> 15.0.0.citus-3
+- E2E test packaging revision 3 rerun
+
 * Mon Dec 07 2026 - ibrahim halatci <ihalatci@microsoft.com> 15.0.0.citus-2
 - Include SQL update-path scripts for upgrades from Citus 14.4
 
