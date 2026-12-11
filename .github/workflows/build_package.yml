@@ -1,38 +1,53 @@
 name: Release on PGXN
+
 on:
   push:
     branches:
       - "**"
+    paths-ignore:
+      - ".github/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release_check:
+    name: Validate PGXN bundle
     if: github.ref != 'refs/heads/pgxn-citus'
-    name: Release check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container: pgxn/pgxn-tools
     steps:
-      - name: Check out the repo
-        uses: actions/checkout@v3
-      - name: Bundle the Release
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Bundle PGXN release
         run: pgxn-bundle
+
   release_pgxn:
+    name: Publish release to PGXN
     if: github.ref == 'refs/heads/pgxn-citus'
-    name: Actual Release on PGXN
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    runs-on: ubuntu-24.04
     steps:
-      - name: Check out the repo
-        uses: actions/checkout@v3
-      - name: Release package
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip
+
+      - name: Build and publish PGXN package
         env:
           MAIN_BRANCH: pgxn-citus
           PGXN_USERNAME: ${{ secrets.PGXN_USER_NAME }}
           PGXN_PASSWORD: ${{ secrets.PGXN_PASSWORD }}
           GITHUB_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
-          sudo apt install -y  zip
-          source pkgvars
-          pkg_path=$(pwd)/"citus-${pkglatest}.zip"
+          pkglatest=$(grep '^pkglatest=' pkgvars | cut -d= -f2-)
           ./scripts/fetch_and_build_pgxn release
-          ./scripts/release_pgxn $pkg_path
+          ./scripts/release_pgxn "${PWD}/citus-${pkglatest}.zip"
