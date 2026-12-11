@@ -21,7 +21,6 @@ NIGHTLY_WF = (
 BASE_GIT_FILES = {
     "origin/all-citus:pkgvars": "pkgname=citus\npkglatest=15.0.0.citus-2\n",
     "origin/all-citus:postgres-matrix.yml": "version_matrix: []\n",
-    "origin/all-citus:.github/workflows/build-package.yml": COMMUNITY_WF,
 }
 
 
@@ -30,6 +29,7 @@ def _run_matrix(lookup, *, channel="community", citus_version="", extra_files=No
     with tempfile.TemporaryDirectory() as fake_root:
         wf_dir = Path(fake_root) / ".github" / "workflows"
         wf_dir.mkdir(parents=True)
+        (wf_dir / "reusable-build-package.yml").write_text(COMMUNITY_WF, encoding="utf-8")
         (wf_dir / "build-citus-community-nightlies.yml").write_text(NIGHTLY_WF, encoding="utf-8")
         return build_test_matrix(
             source_branch="all-citus",
