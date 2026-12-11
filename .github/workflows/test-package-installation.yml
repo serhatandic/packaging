@@ -1,11 +1,97 @@
-name: Test Latest Citus Package Installation on Supported PostgreSQL Versions
+name: Test Citus Package Installation
 
 on:
   workflow_dispatch:
+    inputs:
+      citus_version:
+        description: "Optional Citus version (defaults to pkglatest on source_branch)"
+        required: false
+        default: ""
+        type: string
+      channel:
+        description: "PackageCloud channel to install from"
+        required: false
+        default: "community"
+        type: choice
+        options:
+          - community
+          - community-nightlies
+      source_branch:
+        description: "Branch holding pkgvars and postgres-matrix.yml"
+        required: false
+        default: "all-citus"
+        type: string
+      checkout_ref:
+        description: "Optional ref to check out test scripts from"
+        required: false
+        default: ""
+        type: string
+      retry_attempts:
+        description: "Number of package install attempts"
+        required: false
+        default: 1
+        type: number
+      retry_delay:
+        description: "Seconds between install retries"
+        required: false
+        default: 30
+        type: number
+      smoke_only:
+        description: "Run only package install and basic extension check"
+        required: false
+        default: false
+        type: boolean
+      rpm_beta:
+        description: "Use beta RPM package naming for nightly installs"
+        required: false
+        default: false
+        type: boolean
+      citus_git_ref:
+        description: "Optional Citus git ref or commit SHA for regression tests"
+        required: false
+        default: ""
+        type: string
+  workflow_call:
+    inputs:
+      citus_version:
+        required: false
+        default: ""
+        type: string
+      channel:
+        required: false
+        default: "community"
+        type: string
+      source_branch:
+        required: false
+        default: "all-citus"
+        type: string
+      checkout_ref:
+        required: false
+        default: ""
+        type: string
+      retry_attempts:
+        required: false
+        default: 1
+        type: number
+      retry_delay:
+        required: false
+        default: 30
+        type: number
+      smoke_only:
+        required: false
+        default: false
+        type: boolean
+      rpm_beta:
+        required: false
+        default: false
+        type: boolean
+      citus_git_ref:
+        required: false
+        default: ""
+        type: string
 
-env:
-  # Branch whose build-package.yml, postgres-matrix.yml and pkgvars files are the source of truth
-  SOURCE_BRANCH: "all-citus"
+permissions:
+  contents: read
 
 jobs:
   discover:
@@ -13,64 +99,36 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.build_matrix.outputs.matrix }}
-      citus_version: ${{ steps.resolve_versions.outputs.citus_version }}
+      citus_version: ${{ steps.build_matrix.outputs.citus_version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.checkout_ref }}
+
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
 
       - name: Fetch source branch
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch || 'all-citus' }}
         run: git fetch origin "${SOURCE_BRANCH}" --depth=1
 
-      - name: Extract platform list
-        id: extract_platforms
-        run: |
-          git show "origin/${SOURCE_BRANCH}:.github/workflows/build-package.yml" \
-            > /tmp/build-package.yml
-
-          platforms=$(
-            yq -o=json '.jobs.build_package.strategy.matrix.platform' /tmp/build-package.yml \
-            | jq -c '.'
-          )
-
-          echo "Discovered platforms: ${platforms}"
-          echo "platforms=${platforms}" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve Citus & PG versions
-        id: resolve_versions
-        run: |
-          git show "origin/${SOURCE_BRANCH}:pkgvars" > /tmp/pkgvars
-          git show "origin/${SOURCE_BRANCH}:postgres-matrix.yml" > /tmp/postgres-matrix.yml
-
-          # Extract version from pkglatest (e.g. "14.0.0.citus-1" -> "14.0.0")
-          citus_version=$(grep '^pkglatest=' /tmp/pkgvars | sed 's/^pkglatest=//;s/\.citus-.*//')
-
-          # postgres-matrix.yml keys use major.minor (e.g. "14.0"), strip patch
-          citus_major_minor=$(echo "${citus_version}" | cut -d. -f1,2)
-
-          pg_versions=$(
-            yq -o=json \
-              ".version_matrix[-1].\"${citus_major_minor}\".postgres_versions" \
-              /tmp/postgres-matrix.yml \
-            | jq -c '[.[] | tostring]'
-          )
-
-          echo "Latest Citus version: ${citus_version}"
-          echo "Supported PG versions: ${pg_versions}"
-          echo "citus_version=${citus_version}" >> "$GITHUB_OUTPUT"
-          echo "pg_versions=${pg_versions}" >> "$GITHUB_OUTPUT"
-
-      - name: Build matrix
+      - name: Build test matrix
         id: build_matrix
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch || 'all-citus' }}
+          CHANNEL: ${{ inputs.channel || 'community' }}
+          CITUS_VERSION: ${{ inputs.citus_version }}
         run: |
-          matrix=$(jq -cn \
-            --argjson platforms '${{ steps.extract_platforms.outputs.platforms }}' \
-            --argjson pg_versions '${{ steps.resolve_versions.outputs.pg_versions }}' \
-            '{"platform": $platforms, "pg_version": $pg_versions}')
-          echo "Matrix: ${matrix}"
-          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+          python3 scripts/test_matrix.py \
+            --source-branch "${SOURCE_BRANCH}" \
+            --channel "${CHANNEL}" \
+            --citus-version "${CITUS_VERSION}" \
+            --github-output "${GITHUB_OUTPUT}"
 
   test_package:
-    name: "PG${{ matrix.pg_version }}/Citus${{ needs.discover.outputs.citus_version }} - ${{ matrix.platform }}"
+    name: "PG${{ matrix.pg_version }} / ${{ matrix.platform }}"
     needs: discover
     runs-on: ubuntu-24.04
     strategy:
@@ -78,16 +136,34 @@ jobs:
       matrix: ${{ fromJson(needs.discover.outputs.matrix) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.checkout_ref }}
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
-          python-version: ">=3.10"
+          python-version: '3.12'
 
       - name: Run package installation test
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          PG_VERSION: ${{ matrix.pg_version }}
+          CITUS_VERSION: ${{ needs.discover.outputs.citus_version }}
+          CHANNEL: ${{ inputs.channel || 'community' }}
+          RETRY_ATTEMPTS: ${{ inputs.retry_attempts || 1 }}
+          RETRY_DELAY: ${{ inputs.retry_delay || 30 }}
+          SMOKE_ONLY: ${{ inputs.smoke_only || false }}
+          RPM_BETA: ${{ inputs.rpm_beta || false }}
+          CITUS_GIT_REF: ${{ inputs.citus_git_ref }}
         run: |
           python3 test_package_installation/run_test.py \
-            "${{ matrix.platform }}" \
-            "${{ matrix.pg_version }}" \
-            "${{ needs.discover.outputs.citus_version }}"
+            "${PLATFORM}" \
+            "${PG_VERSION}" \
+            "${CITUS_VERSION}" \
+            --channel "${CHANNEL}" \
+            --retry-attempts "${RETRY_ATTEMPTS}" \
+            --retry-delay "${RETRY_DELAY}" \
+            --smoke-only "${SMOKE_ONLY}" \
+            --rpm-beta "${RPM_BETA}" \
+            --citus-git-ref "${CITUS_GIT_REF}"
