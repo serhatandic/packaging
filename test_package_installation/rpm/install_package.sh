@@ -4,20 +4,23 @@
 #
 # Note: need to run this as root
 #
-# Usage: install_package.sh <pg_major_version> <citus_full_version> <os_version>
-# Example: install_package.sh 18 14.0.0 8
+# Usage: install_package.sh <pg_major_version> <citus_package_spec> <os_version>
+# Example: install_package.sh 18 citus150_18-15.0.0.citus-2.el9 9
 
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
     echo "Error: some arguments are missing." >&2
-    echo "Usage: $0 <pg_major_version> <citus_full_version> <os_version>" >&2
+    echo "Usage: $0 <pg_major_version> <citus_package_spec> <os_version>" >&2
     exit 1
 fi
 
 PG_MAJOR_VERSION="$1"
-CITUS_FULL_VERSION="$2"
+CITUS_PACKAGE_SPEC="$2"
 OS_VERSION="$3"
+CITUS_CHANNEL="${CITUS_CHANNEL:-community}"
+CITUS_INSTALL_RETRIES="${CITUS_INSTALL_RETRIES:-1}"
+CITUS_INSTALL_RETRY_DELAY="${CITUS_INSTALL_RETRY_DELAY:-30}"
 
 yum -y update
 
@@ -33,18 +36,30 @@ bash /fix_ol9_pgdg_repo.sh
 # disable the built-in PostgreSQL module where present
 yum -qy module disable postgresql || true
 
-yum install -y postgresql${PG_MAJOR_VERSION}-server
+yum install -y "postgresql${PG_MAJOR_VERSION}-server"
 
 ## install citus
 
-echo "Installing Citus ..."
+echo "Installing Citus (${CITUS_PACKAGE_SPEC}) ..."
 
-curl --fail https://install.citusdata.com/community/rpm.sh > add-citus-repo.sh
+curl --fail "https://install.citusdata.com/${CITUS_CHANNEL}/rpm.sh" > add-citus-repo.sh
 bash add-citus-repo.sh
 
-citus_major_minor_version="${CITUS_FULL_VERSION%.*}"
-citus_major_minor_version_without_dot="${citus_major_minor_version//./}"
-
-yum install -y citus${citus_major_minor_version_without_dot}_${PG_MAJOR_VERSION}-${CITUS_FULL_VERSION}.citus-1.el${OS_VERSION}
+attempt=1
+while true; do
+    if [ "${attempt}" -gt 1 ]; then
+        yum clean expire-cache
+    fi
+    if yum install -y "${CITUS_PACKAGE_SPEC}"; then
+        break
+    fi
+    if [ "${attempt}" -ge "${CITUS_INSTALL_RETRIES}" ]; then
+        echo "Error: failed to install ${CITUS_PACKAGE_SPEC} after ${attempt} attempts." >&2
+        exit 1
+    fi
+    echo "Package not indexed yet (attempt ${attempt}/${CITUS_INSTALL_RETRIES}); retrying..."
+    sleep "${CITUS_INSTALL_RETRY_DELAY}"
+    attempt=$((attempt + 1))
+done
 
 echo "PostgreSQL and Citus packages installed successfully."

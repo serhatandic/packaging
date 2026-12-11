@@ -19,10 +19,15 @@ fi
 EXPECTED_PG_MAJOR_VERSION="$1"
 EXPECTED_CITUS_FULL_VERSION="$2"
 PG_BIN="$3"
+CITUS_SMOKE_ONLY="${CITUS_SMOKE_ONLY:-false}"
+CLUSTER_DIR="/test_cluster/pg${EXPECTED_PG_MAJOR_VERSION}"
 
 ## constants and helpers
 
 NODE_COUNT=3
+if [ "${CITUS_SMOKE_ONLY}" = "true" ]; then
+    NODE_COUNT=1
+fi
 SHARDS_PER_NODE=5
 FIRST_NODE_PORT=9700
 
@@ -43,42 +48,57 @@ run_psql_cmd() {
 
 echo "Initializing nodes and creating citus extension on them ..."
 
-mkdir -p /test_cluster
-chown postgres:postgres /test_cluster
-chmod 755 /test_cluster
+rm -rf "${CLUSTER_DIR}"
+mkdir -p "${CLUSTER_DIR}"
+chmod 755 /test_cluster "${CLUSTER_DIR}"
+chown postgres:postgres "${CLUSTER_DIR}"
 
 for i in $(seq 0 $((NODE_COUNT - 1))); do
     node_name="node${i}"
-    echo "Creating node: $node_name"
+    node_dir="${CLUSTER_DIR}/${node_name}"
+    echo "Creating node: ${node_name}"
 
-    su - postgres -c "mkdir -p /test_cluster/${node_name}"
+    su - postgres -c "mkdir -p ${node_dir}"
 
     port_number=$((FIRST_NODE_PORT + i))
 
-    su - postgres -c "${PG_BIN}/initdb -D /test_cluster/${node_name}"
-    su - postgres -c "echo \"shared_preload_libraries = 'citus'\" >> /test_cluster/${node_name}/postgresql.conf"
-    su - postgres -c "${PG_BIN}/pg_ctl -D /test_cluster/${node_name} -o \"-p $port_number\" -l /test_cluster/${node_name}/logfile start"
-    run_psql_cmd "$port_number" "CREATE EXTENSION citus;"
+    su - postgres -c "${PG_BIN}/initdb -D ${node_dir}"
+    su - postgres -c "echo \"shared_preload_libraries = 'citus'\" >> ${node_dir}/postgresql.conf"
+    su - postgres -c \
+        "${PG_BIN}/pg_ctl -D ${node_dir} -o \"-p ${port_number}\" -l ${node_dir}/logfile start"
+    run_psql_cmd "${port_number}" "CREATE EXTENSION citus;"
 done
 
 ## verify PG version
 
-pg_version=$(run_psql_cmd "$FIRST_NODE_PORT" "SELECT version();")
-if [[ "$pg_version" != "PostgreSQL ${EXPECTED_PG_MAJOR_VERSION}."* ]]; then
-    echo "Error: PostgreSQL version verification failed. Expected version to start with 'PostgreSQL ${EXPECTED_PG_MAJOR_VERSION}.', got: $pg_version" >&2
+pg_version=$(run_psql_cmd "${FIRST_NODE_PORT}" "SELECT version();")
+if [[ ! "${pg_version}" =~ ^PostgreSQL\ ${EXPECTED_PG_MAJOR_VERSION}(\.|beta|rc|devel) ]]; then
+    echo "Error: PostgreSQL version verification failed." >&2
+    echo "Expected PostgreSQL ${EXPECTED_PG_MAJOR_VERSION}, got: ${pg_version}" >&2
     exit 1
-else
-    echo "Verified PostgreSQL version: $pg_version"
 fi
+echo "Verified PostgreSQL version: ${pg_version}"
 
 ## verify Citus extension version
 
-citus_version=$(run_psql_cmd "$FIRST_NODE_PORT" "SHOW citus.version;")
-if [[ "$citus_version" != "${EXPECTED_CITUS_FULL_VERSION}"* ]]; then
-    echo "Error: Citus version verification failed. Expected version to start with '${EXPECTED_CITUS_FULL_VERSION}', got: $citus_version" >&2
+citus_version=$(run_psql_cmd "${FIRST_NODE_PORT}" "SHOW citus.version;")
+if [[ "${EXPECTED_CITUS_FULL_VERSION}" =~ ^\+(git|pre)\. ]]; then
+    if [[ "${citus_version}" != *"${EXPECTED_CITUS_FULL_VERSION}"* ]]; then
+        echo "Error: Citus version verification failed." >&2
+        echo "Expected to contain '${EXPECTED_CITUS_FULL_VERSION}', got: ${citus_version}" >&2
+        exit 1
+    fi
+elif [[ "${citus_version}" != "${EXPECTED_CITUS_FULL_VERSION}"* ]]; then
+    echo "Error: Citus version verification failed." >&2
+    echo "Expected prefix '${EXPECTED_CITUS_FULL_VERSION}', got: ${citus_version}" >&2
     exit 1
-else
-    echo "Verified Citus version: $citus_version"
+fi
+echo "Verified Citus version: ${citus_version}"
+
+if [ "${CITUS_SMOKE_ONLY}" = "true" ]; then
+    su - postgres -c "${PG_BIN}/pg_ctl -D ${CLUSTER_DIR}/node0 -m fast stop"
+    echo "Smoke check succeeded for PostgreSQL ${EXPECTED_PG_MAJOR_VERSION}."
+    exit 0
 fi
 
 ## create a distributed table
