@@ -25,10 +25,13 @@ yum -y update
 
 echo "Installing PostgreSQL ..."
 
-yum install -y https://download.postgresql.org/pub/repos/yum/reporpms/EL-${OS_VERSION}-x86_64/pgdg-redhat-repo-latest.noarch.rpm
+PGDG_BASE="https://download.postgresql.org/pub/repos/yum/reporpms"
+PGDG_RPM="${PGDG_BASE}/EL-${OS_VERSION}-x86_64/pgdg-redhat-repo-latest.noarch.rpm"
+yum install -y "${PGDG_RPM}"
+bash /fix_ol9_pgdg_repo.sh
 
-# disable the built-in PostgreSQL module
-yum -qy module disable postgresql
+# disable the built-in PostgreSQL module where present
+yum -qy module disable postgresql || true
 
 yum install -y postgresql${PG_MAJOR_VERSION}-server
 

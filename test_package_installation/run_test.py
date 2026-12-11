@@ -111,6 +111,7 @@ def main(os_name: str, os_version: str, pg_major_version: str, citus_full_versio
         )
         pg_binary_path = f"/usr/lib/postgresql/{pg_major_version}/bin"
         image_name = f"{os_name}:{os_version}"
+        extra_scripts = []
     elif os_name == "el" or os_name == "ol":
         os_specific_dir = "rpm"
         install_package_command = f"bash /install_package.sh {pg_major_version} {citus_full_version} {os_version}"
@@ -120,12 +121,14 @@ def main(os_name: str, os_version: str, pg_major_version: str, citus_full_versio
             if os_name == "el"
             else f"oraclelinux:{os_version}"
         )
+        extra_scripts = ["rpm/fix_ol9_pgdg_repo.sh"]
     else:
         print(f"Unsupported OS: {os_name}. Exiting.", file=sys.stderr)
         sys.exit(1)
 
     script_relative_paths = [
         f"{os_specific_dir}/install_package.sh",
+        *extra_scripts,
         "common/test_basics.sh",
         f"{os_specific_dir}/install_regression_test_deps.sh",
         "common/run_multi_schedule.sh",
