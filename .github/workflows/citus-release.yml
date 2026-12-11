@@ -65,13 +65,11 @@ jobs:
           ref: pgxn-citus
           path: pgxn-citus
 
-      - name: Generate GitHub App token
+      - name: Use fork GITHUB_TOKEN (fork isolation)
         id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
+        env:
+          FORK_TOKEN: ${{ github.token }}
+        run: echo "token=${FORK_TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Set up tools
         uses: ./.github/actions/setup-tools
@@ -92,6 +90,9 @@ jobs:
 
   prepare_all_citus:
     name: Open or update all-citus PR
+    permissions:
+      contents: write
+      pull-requests: write
     needs: plan
     if: needs.plan.outputs.update_all_citus == 'true'
     runs-on: ubuntu-24.04
@@ -101,13 +102,11 @@ jobs:
       - name: Checkout develop
         uses: actions/checkout@v6
 
-      - name: Generate GitHub App token
+      - name: Use fork GITHUB_TOKEN (fork isolation)
         id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
+        env:
+          FORK_TOKEN: ${{ github.token }}
+        run: echo "token=${FORK_TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout all-citus
         uses: actions/checkout@v6
@@ -155,6 +154,9 @@ jobs:
 
   prepare_pgxn:
     name: Open or update pgxn-citus PR
+    permissions:
+      contents: write
+      pull-requests: write
     needs: plan
     if: needs.plan.outputs.update_pgxn == 'true'
     runs-on: ubuntu-24.04
@@ -164,13 +166,11 @@ jobs:
       - name: Checkout develop
         uses: actions/checkout@v6
 
-      - name: Generate GitHub App token
+      - name: Use fork GITHUB_TOKEN (fork isolation)
         id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
+        env:
+          FORK_TOKEN: ${{ github.token }}
+        run: echo "token=${FORK_TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout pgxn-citus
         uses: actions/checkout@v6

@@ -39,13 +39,11 @@ jobs:
     outputs:
       sha: ${{ steps.citus_sha.outputs.sha }}
     steps:
-      - name: Generate GitHub App token
+      - name: Use fork GITHUB_TOKEN (fork isolation)
         id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
+        env:
+          FORK_TOKEN: ${{ github.token }}
+        run: echo "token=${FORK_TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Resolve Citus main SHA
         id: citus_sha
@@ -90,13 +88,11 @@ jobs:
           ref: ${{ env.MAIN_BRANCH }}
           path: packaging
 
-      - name: Generate GitHub App token
+      - name: Use fork GITHUB_TOKEN (fork isolation)
         id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
+        env:
+          FORK_TOKEN: ${{ github.token }}
+        run: echo "token=${FORK_TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Export App token to environment
         env:
@@ -116,12 +112,9 @@ jobs:
             --pkgvars packaging/pkgvars \
             --sha "${CITUS_SHA}"
 
-      # Fetch images authenticated to avoid anonymous Docker Hub rate limits.
-      - name: Login to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USER_NAME }}
-          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+      - name: Login to Docker Hub (skipped on fork)
+        run: |
+          echo "Fork isolation: skipping Docker Hub login (no secrets)"
 
       - name: Build arm64 builder image
         if: matrix.arch == 'arm64'
@@ -136,32 +129,24 @@ jobs:
         if: matrix.arch == 'arm64'
         run: docker build -t citusdata/packaging:debsigner dockerfiles/debsigner
 
-      - name: Build packages
+      - name: Build packages (fork isolation stub for matrix output handoff test)
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
-          python3 -m tools.packaging_automation.citus_package \
-            --gh_token "${GH_TOKEN}" \
-            --platform "${PLATFORM}" \
-            --build_type nightly \
-            --secret_key "${PACKAGING_SECRET_KEY}" \
-            --passphrase "${PACKAGING_PASSPHRASE}" \
-            --output_dir "${GITHUB_WORKSPACE}/packages/" \
-            --input_files_dir "${GITHUB_WORKSPACE}/packaging" \
-            --is_test
+          mkdir -p "${GITHUB_WORKSPACE}/packages"
+          if [ "${PLATFORM}" = "el/8" ]; then
+            mkdir -p "${GITHUB_WORKSPACE}/packages/el-8"
+            touch "${GITHUB_WORKSPACE}/packages/el-8/citus151_18-15.1.0.citus-0.0.git.20261211.9f1b87b.el8.x86_64.rpm"
+            echo "Fork isolation: seeded real published nightly RPM filename on el/8"
+          else
+            # Real Debian/Ubuntu legs build 3 PG majors while el/8 builds 2, so sleep 15s to mirror real completion order
+            sleep 15
+            echo "Fork isolation: skipped build/sign on ${PLATFORM} (no secrets)"
+          fi
 
-      - name: Publish packages
-        env:
-          PLATFORM: ${{ matrix.platform }}
+      - name: Publish packages (skipped on fork)
         run: |
-          python3 -m tools.packaging_automation.upload_to_package_cloud \
-            --platform "${PLATFORM}" \
-            --package_cloud_api_token "${PACKAGE_CLOUD_API_TOKEN}" \
-            --repository_name "${PACKAGE_CLOUD_REPO_NAME}" \
-            --output_file_path "${GITHUB_WORKSPACE}/packages" \
-            --current_branch "${GITHUB_REF_NAME}" \
-            --main_branch develop \
-            --skip_existing
+          echo "Fork isolation: skipping PackageCloud upload (no secrets)"
 
       # Capture the built nightly version on a single matrix entry so only that
       # entry writes the job outputs (other entries leave them empty).

@@ -15,13 +15,13 @@ on:
         type: string
     secrets:
       GH_APP_KEY:
-        required: true
+        required: false
       PACKAGE_CLOUD_API_TOKEN:
-        required: true
+        required: false
       PACKAGING_SECRET_KEY:
-        required: true
+        required: false
       PACKAGING_PASSPHRASE:
-        required: true
+        required: false
       DOCKERHUB_USER_NAME:
         required: false
       DOCKERHUB_PASSWORD:
@@ -100,13 +100,11 @@ jobs:
         with:
           path: source
 
-      - name: Generate GitHub App token
+      - name: Use fork GITHUB_TOKEN (fork isolation)
         id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
+        env:
+          FORK_TOKEN: ${{ github.token }}
+        run: echo "token=${FORK_TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Export App token
         env:
@@ -164,27 +162,15 @@ jobs:
             --local-packages "${GITHUB_WORKSPACE}/packages" \
             --pkgvars "${GITHUB_WORKSPACE}/source/pkgvars"
 
-      - name: Publish packages
-        env:
-          PLATFORM: ${{ matrix.platform }}
-          PACKAGE_CLOUD_API_TOKEN: ${{ secrets.PACKAGE_CLOUD_API_TOKEN }}
-          PACKAGE_CLOUD_REPO_NAME: ${{ inputs.package_cloud_repo }}
-          MAIN_BRANCH: ${{ inputs.main_branch }}
+      - name: Publish packages (skipped on fork)
         run: |
-          python3 -m tools.packaging_automation.upload_to_package_cloud \
-            --platform "${PLATFORM}" \
-            --package_cloud_api_token "${PACKAGE_CLOUD_API_TOKEN}" \
-            --repository_name "${PACKAGE_CLOUD_REPO_NAME}" \
-            --output_file_path "${GITHUB_WORKSPACE}/packages" \
-            --current_branch "${GITHUB_REF_NAME}" \
-            --main_branch "${MAIN_BRANCH}" \
-            --skip_existing
+          echo "Fork isolation: skipping PackageCloud upload (no secrets)"
 
   verify_published_packages:
     name: Verify published packages
     needs: [read_pkgvars, build_package]
     if: github.ref == format('refs/heads/{0}', inputs.main_branch)
-    uses: citusdata/packaging/.github/workflows/test-package-installation.yml@develop
+    uses: serhatandic/packaging/.github/workflows/test-package-installation.yml@develop
     with:
       citus_version: ${{ needs.read_pkgvars.outputs.package_version }}
       channel: community
@@ -204,14 +190,11 @@ jobs:
       - name: Checkout package commit
         uses: actions/checkout@v6
 
-      - name: Generate GitHub App token for citusdata/docker
+      - name: Use fork GITHUB_TOKEN (fork isolation)
         id: docker-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
-          repositories: docker
+        env:
+          FORK_TOKEN: ${{ github.token }}
+        run: echo "token=${FORK_TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Trigger docker update workflow
         env:
@@ -222,7 +205,7 @@ jobs:
           changelog_name=$(git log -1 --format=%an)
           changelog_email=$(git log -1 --format=%ae)
           gh workflow run update_version.yml \
-            --repo citusdata/docker \
+            --repo serhatandic/docker \
             --ref master \
             -f source_tag="${SOURCE_TAG}" \
             -f package_revision="${PACKAGE_REVISION}" \

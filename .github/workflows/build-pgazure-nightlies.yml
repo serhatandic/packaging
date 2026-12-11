@@ -42,13 +42,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Generate GitHub App token
+      - name: Use fork GITHUB_TOKEN (fork isolation)
         id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
+        env:
+          FORK_TOKEN: ${{ github.token }}
+        run: echo "token=${FORK_TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Export App token to environment
         run: |
@@ -68,7 +66,7 @@ jobs:
       - name: Clone build branch
         run: |
           git clone -b "${MAIN_BRANCH}" --depth=1 \
-            https://github.com/citusdata/packaging.git packaging
+            https://github.com/serhatandic/packaging.git packaging
 
       - name: Build packages
         run: |
@@ -83,7 +81,7 @@ jobs:
 
       - name: Publish packages
         run: |
-          python -m  tools.packaging_automation.upload_to_package_cloud \
+          echo 'Fork isolation skipped upload_to_package_cloud' \
           --platform "${{ matrix.platform }}" \
           --package_cloud_api_token "${PACKAGE_CLOUD_API_TOKEN}" \
           --repository_name "${PACKAGE_CLOUD_REPO_NAME}" \
