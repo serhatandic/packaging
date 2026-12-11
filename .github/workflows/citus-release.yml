@@ -1,0 +1,243 @@
+name: Citus Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      citus_tag:
+        description: "Citus release tag to package (for example v15.0.0 or v15.0.0_beta1)"
+        required: true
+        type: string
+      package_revision:
+        description: "Package revision number (1 for a new release; bump for packaging fixes)"
+        required: false
+        default: 1
+        type: number
+      changelog_name:
+        description: "Full name for package changelog entries"
+        required: true
+        type: string
+      changelog_email:
+        description: "Email address for package changelog entries"
+        required: true
+        type: string
+      changelog_entry:
+        description: "Optional custom changelog entry"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: citus-release-${{ inputs.citus_tag }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan release
+    runs-on: ubuntu-24.04
+    outputs:
+      citus_tag: ${{ steps.plan.outputs.citus_tag }}
+      citus_version: ${{ steps.plan.outputs.citus_version }}
+      package_revision: ${{ steps.plan.outputs.package_revision }}
+      package_version: ${{ steps.plan.outputs.package_version }}
+      pg_min_major: ${{ steps.plan.outputs.pg_min_major }}
+      release_branch: ${{ steps.plan.outputs.release_branch }}
+      pgxn_branch: ${{ steps.plan.outputs.pgxn_branch }}
+      update_all_citus: ${{ steps.plan.outputs.update_all_citus }}
+      all_citus_reason: ${{ steps.plan.outputs.all_citus_reason }}
+      update_pgxn: ${{ steps.plan.outputs.update_pgxn }}
+      pgxn_reason: ${{ steps.plan.outputs.pgxn_reason }}
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v6
+
+      - name: Checkout all-citus
+        uses: actions/checkout@v6
+        with:
+          ref: all-citus
+          path: all-citus
+
+      - name: Checkout pgxn-citus
+        uses: actions/checkout@v6
+        with:
+          ref: pgxn-citus
+          path: pgxn-citus
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_KEY }}
+          owner: citusdata
+
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+
+      - name: Plan release PRs
+        id: plan
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          CITUS_TAG: ${{ inputs.citus_tag }}
+          PACKAGE_REVISION: ${{ inputs.package_revision }}
+        run: |
+          python3 scripts/release_button.py plan \
+            --citus-tag "${CITUS_TAG}" \
+            --package-revision "${PACKAGE_REVISION}" \
+            --all-citus-dir all-citus \
+            --pgxn-citus-dir pgxn-citus \
+            --github-output "${GITHUB_OUTPUT}"
+
+  prepare_all_citus:
+    name: Open or update all-citus PR
+    needs: plan
+    if: needs.plan.outputs.update_all_citus == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      pr_url: ${{ steps.pr.outputs.pull-request-url }}
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v6
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_KEY }}
+          owner: citusdata
+
+      - name: Checkout all-citus
+        uses: actions/checkout@v6
+        with:
+          ref: all-citus
+          path: work
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+
+      - name: Update all-citus package files
+        env:
+          CITUS_TAG: ${{ needs.plan.outputs.citus_tag }}
+          PACKAGE_REVISION: ${{ needs.plan.outputs.package_revision }}
+          CHANGELOG_NAME: ${{ inputs.changelog_name }}
+          CHANGELOG_EMAIL: ${{ inputs.changelog_email }}
+          CHANGELOG_ENTRY: ${{ inputs.changelog_entry }}
+        run: |
+          python3 -m tools.packaging_automation.update_package_properties \
+            --prj_name citus \
+            --tag_name "${CITUS_TAG}" \
+            --fancy_ver_no "${PACKAGE_REVISION}" \
+            --email "${CHANGELOG_EMAIL}" \
+            --name "${CHANGELOG_NAME}" \
+            --changelog_entry "${CHANGELOG_ENTRY}" \
+            --exec_path "${GITHUB_WORKSPACE}/work"
+
+      - name: Create or update all-citus PR
+        id: pr
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          path: work
+          base: all-citus
+          branch: ${{ needs.plan.outputs.release_branch }}
+          title: "Bump to citus ${{ needs.plan.outputs.package_version }}"
+          commit-message: "Bump to citus ${{ needs.plan.outputs.package_version }}"
+          body: >-
+            Automated packaging update for
+            ${{ needs.plan.outputs.citus_tag }}
+            (${{ needs.plan.outputs.package_version }}).
+          author: "${{ inputs.changelog_name }} <${{ inputs.changelog_email }}>"
+          delete-branch: true
+
+  prepare_pgxn:
+    name: Open or update pgxn-citus PR
+    needs: plan
+    if: needs.plan.outputs.update_pgxn == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      pr_url: ${{ steps.pr.outputs.pull-request-url }}
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v6
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_KEY }}
+          owner: citusdata
+
+      - name: Checkout pgxn-citus
+        uses: actions/checkout@v6
+        with:
+          ref: pgxn-citus
+          path: work
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+
+      - name: Update PGXN files
+        env:
+          CITUS_VERSION: ${{ needs.plan.outputs.citus_version }}
+          PG_MIN_MAJOR: ${{ needs.plan.outputs.pg_min_major }}
+        run: |
+          python3 -m tools.packaging_automation.update_pgxn \
+            --prj_ver "${CITUS_VERSION}" \
+            --pg_min_major "${PG_MIN_MAJOR}" \
+            --exec_path "${GITHUB_WORKSPACE}/work"
+
+      - name: Create or update pgxn-citus PR
+        id: pr
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          path: work
+          base: pgxn-citus
+          branch: ${{ needs.plan.outputs.pgxn_branch }}
+          title: "Bump PGXN to citus ${{ needs.plan.outputs.citus_version }}"
+          commit-message: "Bump PGXN to citus ${{ needs.plan.outputs.citus_version }}"
+          body: "Automated PGXN update for ${{ needs.plan.outputs.citus_tag }}."
+          author: "${{ inputs.changelog_name }} <${{ inputs.changelog_email }}>"
+          delete-branch: true
+
+  tracking_issue:
+    name: Create or update release issue
+    needs: [plan, prepare_all_citus, prepare_pgxn]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Create or update tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CITUS_TAG: ${{ needs.plan.outputs.citus_tag }}
+          PACKAGE_VERSION: ${{ needs.plan.outputs.package_version }}
+          ALL_CITUS_PR: ${{ needs.prepare_all_citus.outputs.pr_url }}
+          ALL_CITUS_REASON: ${{ needs.plan.outputs.all_citus_reason }}
+          PGXN_PR: ${{ needs.prepare_pgxn.outputs.pr_url }}
+          PGXN_REASON: ${{ needs.plan.outputs.pgxn_reason }}
+        run: |
+          python3 scripts/release_button.py create-or-update-issue \
+            --repo "${GITHUB_REPOSITORY}" \
+            --citus-tag "${CITUS_TAG}" \
+            --package-version "${PACKAGE_VERSION}" \
+            --all-citus-pr "${ALL_CITUS_PR}" \
+            --all-citus-reason "${ALL_CITUS_REASON}" \
+            --pgxn-pr "${PGXN_PR}" \
+            --pgxn-reason "${PGXN_REASON}"
