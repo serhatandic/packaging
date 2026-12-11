@@ -1,0 +1,14 @@
+name: Set up citusdata/tools
+description: Install Python 3.12 and citusdata/tools packaging automation dependencies.
+
+outputs:
+  tools_path:
+    description: Path to the checked-out citusdata/tools repository root.
+    value: ${{ steps.setup.outputs.tools_path }}
+
+runs:
+  using: composite
+  steps:
+    - id: setup
+      name: Set up citusdata/tools
+      uses: citusdata/tools/.github/actions/setup-tools@v0.8.42
