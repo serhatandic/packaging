@@ -22,7 +22,7 @@ from citus_versions import (  # noqa: E402
     write_github_output,
 )
 
-COMMUNITY_WORKFLOW = ".github/workflows/build-package.yml"
+COMMUNITY_WORKFLOW = ".github/workflows/reusable-build-package.yml"
 NIGHTLY_WORKFLOW = ".github/workflows/build-citus-community-nightlies.yml"
 
 PgVersionsFn = Callable[[str, str, str | None], tuple[list[str], list[str]]]
@@ -86,10 +86,7 @@ def build_test_matrix(
         if not parse_citus_version(requested, "el").is_nightly:
             raise ValueError(f"Expected a nightly version for community-nightlies: '{requested}'.")
         resolved_version = requested
-        wf_path = repo_root / NIGHTLY_WORKFLOW
-        if not wf_path.is_file():
-            raise ValueError(f"Nightly workflow not found at '{wf_path}'.")
-        platforms = read_workflow_platforms(wf_path.read_text(encoding="utf-8"), str(wf_path))
+        wf_rel = NIGHTLY_WORKFLOW
     else:
         if requested:
             spec = parse_citus_version(requested, "el")
@@ -101,10 +98,12 @@ def build_test_matrix(
             resolved_version = parse_pkgvars_text(pkgvars_text).get("pkglatest", "").strip()
             if not resolved_version:
                 raise ValueError(f"pkglatest is missing in '{source_ref}:pkgvars'.")
-        wf_text = git_show(source_ref, COMMUNITY_WORKFLOW)
-        if wf_text is None:
-            raise ValueError(f"Required file '{COMMUNITY_WORKFLOW}' not found on '{source_ref}'.")
-        platforms = read_workflow_platforms(wf_text, f"{source_ref}:{COMMUNITY_WORKFLOW}")
+        wf_rel = COMMUNITY_WORKFLOW
+
+    wf_path = repo_root / wf_rel
+    if not wf_path.is_file():
+        raise ValueError(f"Build workflow not found at '{wf_path}'.")
+    platforms = read_workflow_platforms(wf_path.read_text(encoding="utf-8"), str(wf_path))
 
     include: list[dict[str, str]] = []
     # tools' get_postgres_versions reads files from a directory on disk, while this job

@@ -23,29 +23,36 @@ CITUS_INSTALL_RETRY_DELAY="${CITUS_INSTALL_RETRY_DELAY:-30}"
 
 export DEBIAN_FRONTEND=noninteractive
 
-apt-get -y update
-
 ## install postgres
 
-echo "Installing PostgreSQL ..."
+echo "Installing PostgreSQL ${PG_MAJOR_VERSION} ..."
 
-apt-get -y install curl ca-certificates
+if [ ! -f /etc/apt/sources.list.d/pgdg.list ]; then
+    apt-get -y update
+    apt-get -y install curl ca-certificates
 
-PGDG_KEY="/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc"
-PGDG_KEY_URL="https://www.postgresql.org/media/keys/ACCC4CF8.asc"
-install -d /usr/share/postgresql-common/pgdg
-curl -o "${PGDG_KEY}" --fail "${PGDG_KEY_URL}"
-# shellcheck source=/dev/null
-. /etc/os-release
-PGDG_LINE="deb [signed-by=${PGDG_KEY}] https://apt.postgresql.org/pub/repos/apt"
-echo "${PGDG_LINE} ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+    PGDG_KEY="/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc"
+    PGDG_KEY_URL="https://www.postgresql.org/media/keys/ACCC4CF8.asc"
+    install -d /usr/share/postgresql-common/pgdg
+    curl -o "${PGDG_KEY}" --fail "${PGDG_KEY_URL}"
+    # shellcheck source=/dev/null
+    . /etc/os-release
+    PGDG_LINE="deb [signed-by=${PGDG_KEY}] https://apt.postgresql.org/pub/repos/apt"
+    echo "${PGDG_LINE} ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+    apt-get -y update
+fi
 
-apt-get -y update
 apt-get -y install "postgresql-${PG_MAJOR_VERSION}"
 
 ## install citus
 
 echo "Installing Citus (${CITUS_PACKAGE_SPEC}) ..."
+
+if [ -f "${CITUS_PACKAGE_SPEC}" ]; then
+    apt-get -y install "${CITUS_PACKAGE_SPEC}"
+    echo "PostgreSQL and local Citus package installed successfully."
+    exit 0
+fi
 
 curl --fail "https://install.citusdata.com/${CITUS_CHANNEL}/deb.sh" > add-citus-repo.sh
 bash add-citus-repo.sh

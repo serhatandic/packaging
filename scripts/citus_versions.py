@@ -150,6 +150,27 @@ def parse_pkgvars_text(text: str) -> dict[str, str]:
     return values
 
 
+def read_pkgvars(path: Path) -> dict[str, str]:
+    return parse_pkgvars_text(path.read_text(encoding="utf-8"))
+
+
+def parse_pkglatest(pkglatest: str) -> dict[str, object]:
+    value = pkglatest.strip()
+    match = RELEASE_RE.fullmatch(value)
+    if not match or match.group("v") or not match.group("revision"):
+        raise ValueError(f"Unsupported pkglatest value: '{pkglatest}'")
+    base = f"{int(match.group('major'))}.{int(match.group('minor'))}.{int(match.group('patch'))}"
+    sep = match.group("sep") or ""
+    stage = match.group("stage")
+    return {
+        "base_version": base,
+        "revision": int(match.group("revision")),
+        "source_tag": f"v{base}{sep}{stage}" if stage else f"v{base}",
+        "is_beta": bool(stage and "beta" in stage.lower()),
+        "package_version": value,
+    }
+
+
 def write_github_output(
     outputs: dict[str, str],
     output_path: str | Path | None = None,

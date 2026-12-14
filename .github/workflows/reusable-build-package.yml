@@ -1,0 +1,195 @@
+name: Reusable Build Package
+
+on:
+  workflow_call:
+    inputs:
+      main_branch:
+        description: "Branch whose merges publish packages"
+        required: false
+        default: "all-citus"
+        type: string
+      package_cloud_repo:
+        description: "Target PackageCloud repository"
+        required: false
+        default: "citusdata/community"
+        type: string
+    secrets:
+      GH_APP_KEY:
+        required: true
+      PACKAGE_CLOUD_API_TOKEN:
+        required: true
+      PACKAGING_SECRET_KEY:
+        required: true
+      PACKAGING_PASSPHRASE:
+        required: true
+      DOCKERHUB_USER_NAME:
+        required: false
+      DOCKERHUB_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  read_pkgvars:
+    name: Read package metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      package_version: ${{ steps.pkgvars.outputs.package_version }}
+      source_tag: ${{ steps.pkgvars.outputs.source_tag }}
+      package_revision: ${{ steps.pkgvars.outputs.package_revision }}
+    steps:
+      - name: Checkout develop scripts
+        uses: actions/checkout@v6
+        with:
+          ref: develop
+
+      - name: Checkout package branch
+        uses: actions/checkout@v6
+        with:
+          path: source
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Inspect pkgvars
+        id: pkgvars
+        run: |
+          python3 scripts/release_helpers.py inspect-pkgvars \
+            --pkgvars source/pkgvars \
+            --github-output "${GITHUB_OUTPUT}"
+
+  build_package:
+    name: Build package (${{ matrix.platform }} / ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - el/8
+          - el/9
+          - ol/8
+          - ol/9
+          - debian/bookworm
+          - debian/trixie
+          - ubuntu/noble
+          - ubuntu/jammy
+          - ubuntu/resolute
+        arch: >-
+          ${{ fromJSON(vars.DEB_BUILD_MULTI_ARCH == 'true'
+          && '["amd64", "arm64"]' || '["amd64"]') }}
+        exclude:
+          - platform: el/8
+            arch: arm64
+          - platform: el/9
+            arch: arm64
+          - platform: ol/8
+            arch: arm64
+          - platform: ol/9
+            arch: arm64
+    steps:
+      - name: Checkout develop tooling
+        uses: actions/checkout@v6
+        with:
+          ref: develop
+
+      - name: Checkout package branch
+        uses: actions/checkout@v6
+        with:
+          path: source
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_KEY }}
+          owner: citusdata
+
+      - name: Export App token
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          echo "GH_TOKEN=${APP_TOKEN}" >> "${GITHUB_ENV}"
+          echo "GITHUB_TOKEN=${APP_TOKEN}" >> "${GITHUB_ENV}"
+
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+
+      - name: Login to Docker Hub
+        if: matrix.arch == 'arm64'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USER_NAME }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+
+      - name: Build arm64 builder image
+        if: matrix.arch == 'arm64'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TEST: "false"
+        run: |
+          export TARGET_PLATFORM="${PLATFORM/\//,}"
+          ./update_image
+
+      - name: Build arm64 debsigner image
+        if: matrix.arch == 'arm64'
+        run: docker build -t citusdata/packaging:debsigner dockerfiles/debsigner
+
+      - name: Build packages
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          PACKAGING_SECRET_KEY: ${{ secrets.PACKAGING_SECRET_KEY }}
+          PACKAGING_PASSPHRASE: ${{ secrets.PACKAGING_PASSPHRASE }}
+        run: |
+          python3 -m tools.packaging_automation.citus_package \
+            --gh_token "${GH_TOKEN}" \
+            --platform "${PLATFORM}" \
+            --build_type release \
+            --secret_key "${PACKAGING_SECRET_KEY}" \
+            --passphrase "${PACKAGING_PASSPHRASE}" \
+            --output_dir "${GITHUB_WORKSPACE}/packages/" \
+            --input_files_dir "${GITHUB_WORKSPACE}/source" \
+            --output_validation
+
+      - name: Check built packages in clean containers
+        if: matrix.arch == 'amd64'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          python3 test_package_installation/run_test.py \
+            "${PLATFORM}" \
+            --local-packages "${GITHUB_WORKSPACE}/packages" \
+            --pkgvars "${GITHUB_WORKSPACE}/source/pkgvars"
+
+      - name: Publish packages
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          PACKAGE_CLOUD_API_TOKEN: ${{ secrets.PACKAGE_CLOUD_API_TOKEN }}
+          PACKAGE_CLOUD_REPO_NAME: ${{ inputs.package_cloud_repo }}
+          MAIN_BRANCH: ${{ inputs.main_branch }}
+        run: |
+          python3 -m tools.packaging_automation.upload_to_package_cloud \
+            --platform "${PLATFORM}" \
+            --package_cloud_api_token "${PACKAGE_CLOUD_API_TOKEN}" \
+            --repository_name "${PACKAGE_CLOUD_REPO_NAME}" \
+            --output_file_path "${GITHUB_WORKSPACE}/packages" \
+            --current_branch "${GITHUB_REF_NAME}" \
+            --main_branch "${MAIN_BRANCH}" \
+            --skip_existing
+
+  verify_published_packages:
+    name: Verify published packages
+    needs: [read_pkgvars, build_package]
+    if: github.ref == format('refs/heads/{0}', inputs.main_branch)
+    uses: citusdata/packaging/.github/workflows/test-package-installation.yml@develop
+    with:
+      citus_version: ${{ needs.read_pkgvars.outputs.package_version }}
+      channel: community
+      source_branch: ${{ inputs.main_branch }}
+      checkout_ref: develop
+      retry_attempts: 6
+      retry_delay: 30
+      smoke_only: true

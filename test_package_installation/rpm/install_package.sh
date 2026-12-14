@@ -22,25 +22,33 @@ CITUS_CHANNEL="${CITUS_CHANNEL:-community}"
 CITUS_INSTALL_RETRIES="${CITUS_INSTALL_RETRIES:-1}"
 CITUS_INSTALL_RETRY_DELAY="${CITUS_INSTALL_RETRY_DELAY:-30}"
 
-yum -y update
-
 ## install postgres
 
-echo "Installing PostgreSQL ..."
+echo "Installing PostgreSQL ${PG_MAJOR_VERSION} ..."
 
-PGDG_BASE="https://download.postgresql.org/pub/repos/yum/reporpms"
-PGDG_RPM="${PGDG_BASE}/EL-${OS_VERSION}-x86_64/pgdg-redhat-repo-latest.noarch.rpm"
-yum install -y "${PGDG_RPM}"
-bash /fix_ol9_pgdg_repo.sh
+if [ ! -f /etc/yum.repos.d/pgdg-redhat-all.repo ]; then
+    yum -y update
 
-# disable the built-in PostgreSQL module where present
-yum -qy module disable postgresql || true
+    PGDG_BASE="https://download.postgresql.org/pub/repos/yum/reporpms"
+    PGDG_RPM="${PGDG_BASE}/EL-${OS_VERSION}-x86_64/pgdg-redhat-repo-latest.noarch.rpm"
+    yum install -y "${PGDG_RPM}"
+    bash /fix_ol9_pgdg_repo.sh
+
+    # disable the built-in PostgreSQL module where present
+    yum -qy module disable postgresql || true
+fi
 
 yum install -y "postgresql${PG_MAJOR_VERSION}-server"
 
 ## install citus
 
 echo "Installing Citus (${CITUS_PACKAGE_SPEC}) ..."
+
+if [ -f "${CITUS_PACKAGE_SPEC}" ]; then
+    yum install -y --nogpgcheck "${CITUS_PACKAGE_SPEC}"
+    echo "PostgreSQL and local Citus package installed successfully."
+    exit 0
+fi
 
 curl --fail "https://install.citusdata.com/${CITUS_CHANNEL}/rpm.sh" > add-citus-repo.sh
 bash add-citus-repo.sh
