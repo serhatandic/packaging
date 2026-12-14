@@ -1,7 +1,9 @@
 """Version and package-name helpers for Citus packaging scripts."""
 
 from dataclasses import dataclass
+from pathlib import Path
 import re
+import uuid
 
 RELEASE_RE = re.compile(
     r"^(?P<v>v)?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
@@ -135,3 +137,34 @@ def _build_nightly_spec(
         is_beta=rpm_beta,
         is_nightly=True,
     )
+
+
+def parse_pkgvars_text(text: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        values[key.strip()] = val.strip().strip("'\"")
+    return values
+
+
+def write_github_output(
+    outputs: dict[str, str],
+    output_path: str | Path | None = None,
+) -> None:
+    lines: list[str] = []
+    for key, raw_value in outputs.items():
+        value = str(raw_value)
+        if "\n" in value:
+            marker = f"EOF_{uuid.uuid4().hex}"
+            lines.append(f"{key}<<{marker}\n{value}\n{marker}\n")
+        else:
+            lines.append(f"{key}={value}\n")
+    content = "".join(lines)
+    if output_path:
+        with Path(output_path).open("a", encoding="utf-8") as handle:
+            handle.write(content)
+    else:
+        print(content, end="")
