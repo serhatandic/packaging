@@ -65,13 +65,11 @@ jobs:
           ref: pgxn-citus
           path: pgxn-citus
 
-      - name: Generate GitHub App token
+      - name: Use built-in fork token (fork isolation)
         id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "token=${TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Set up tools
         uses: ./.github/actions/setup-tools
@@ -95,19 +93,20 @@ jobs:
     needs: plan
     if: needs.plan.outputs.update_all_citus == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
     outputs:
       pr_url: ${{ steps.pr.outputs.pull-request-url }}
     steps:
       - name: Checkout develop
         uses: actions/checkout@v6
 
-      - name: Generate GitHub App token
+      - name: Use built-in fork token (fork isolation)
         id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "token=${TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout all-citus
         uses: actions/checkout@v6
@@ -158,19 +157,20 @@ jobs:
     needs: plan
     if: needs.plan.outputs.update_pgxn == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
     outputs:
       pr_url: ${{ steps.pr.outputs.pull-request-url }}
     steps:
       - name: Checkout develop
         uses: actions/checkout@v6
 
-      - name: Generate GitHub App token
+      - name: Use built-in fork token (fork isolation)
         id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_KEY }}
-          owner: citusdata
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "token=${TOKEN}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout pgxn-citus
         uses: actions/checkout@v6

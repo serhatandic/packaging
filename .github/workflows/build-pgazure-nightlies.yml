@@ -68,7 +68,7 @@ jobs:
       - name: Clone build branch
         run: |
           git clone -b "${MAIN_BRANCH}" --depth=1 \
-            https://github.com/citusdata/packaging.git packaging
+            https://github.com/serhatandic/packaging.git packaging
 
       - name: Build packages
         run: |
