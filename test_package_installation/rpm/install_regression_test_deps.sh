@@ -44,13 +44,16 @@ yum install -y postgresql${PG_MAJOR_VERSION}-contrib
 
 ## clone citus repository
 
-echo "Cloning Citus repository (tag v${CITUS_FULL_VERSION}) ..."
-
-CITUS_TAG="v${CITUS_FULL_VERSION}"
+CITUS_REF="${CITUS_GIT_REF:-v${CITUS_FULL_VERSION}}"
 CITUS_REPO_DIR="/citus"
+
+echo "Fetching Citus repository (ref ${CITUS_REF}) ..."
 
 yum install -y git
 yum groupinstall -y "Development Tools"
-git clone --depth 1 --branch "$CITUS_TAG" https://github.com/citusdata/citus "$CITUS_REPO_DIR"
+git init "${CITUS_REPO_DIR}"
+git -C "${CITUS_REPO_DIR}" remote add origin https://github.com/citusdata/citus
+git -C "${CITUS_REPO_DIR}" fetch --depth 1 origin "${CITUS_REF}"
+git -C "${CITUS_REPO_DIR}" checkout --detach FETCH_HEAD
 
 echo "Regression test dependencies installed successfully."

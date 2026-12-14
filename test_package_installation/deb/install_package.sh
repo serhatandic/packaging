@@ -4,19 +4,22 @@
 #
 # Note: need to run this as root
 #
-# Usage: install_package.sh <pg_major_version> <citus_full_version>
-# Example: install_package.sh 18 14.0.0
+# Usage: install_package.sh <pg_major_version> <citus_package_spec>
+# Example: install_package.sh 18 postgresql-18-citus-15.0=15.0.0.citus-2
 
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
     echo "Error: some arguments are missing." >&2
-    echo "Usage: $0 <pg_major_version> <citus_full_version>" >&2
+    echo "Usage: $0 <pg_major_version> <citus_package_spec>" >&2
     exit 1
 fi
 
 PG_MAJOR_VERSION="$1"
-CITUS_FULL_VERSION="$2"
+CITUS_PACKAGE_SPEC="$2"
+CITUS_CHANNEL="${CITUS_CHANNEL:-community}"
+CITUS_INSTALL_RETRIES="${CITUS_INSTALL_RETRIES:-1}"
+CITUS_INSTALL_RETRY_DELAY="${CITUS_INSTALL_RETRY_DELAY:-30}"
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -28,22 +31,40 @@ echo "Installing PostgreSQL ..."
 
 apt-get -y install curl ca-certificates
 
+PGDG_KEY="/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc"
+PGDG_KEY_URL="https://www.postgresql.org/media/keys/ACCC4CF8.asc"
 install -d /usr/share/postgresql-common/pgdg
-curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
+curl -o "${PGDG_KEY}" --fail "${PGDG_KEY_URL}"
+# shellcheck source=/dev/null
 . /etc/os-release
-sh -c "echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $VERSION_CODENAME-pgdg main' > /etc/apt/sources.list.d/pgdg.list"
+PGDG_LINE="deb [signed-by=${PGDG_KEY}] https://apt.postgresql.org/pub/repos/apt"
+echo "${PGDG_LINE} ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list
 
-apt -y update
-apt-get -y install postgresql-${PG_MAJOR_VERSION}
+apt-get -y update
+apt-get -y install "postgresql-${PG_MAJOR_VERSION}"
 
 ## install citus
 
-echo "Installing Citus ..."
+echo "Installing Citus (${CITUS_PACKAGE_SPEC}) ..."
 
-curl --fail https://install.citusdata.com/community/deb.sh > add-citus-repo.sh
+curl --fail "https://install.citusdata.com/${CITUS_CHANNEL}/deb.sh" > add-citus-repo.sh
 bash add-citus-repo.sh
 
-citus_major_minor_version="${CITUS_FULL_VERSION%.*}"
-apt-get -y install postgresql-${PG_MAJOR_VERSION}-citus-${citus_major_minor_version}=${CITUS_FULL_VERSION}.citus-1
+attempt=1
+while true; do
+    if [ "${attempt}" -gt 1 ]; then
+        apt-get -y update
+    fi
+    if apt-get -y install "${CITUS_PACKAGE_SPEC}"; then
+        break
+    fi
+    if [ "${attempt}" -ge "${CITUS_INSTALL_RETRIES}" ]; then
+        echo "Error: failed to install ${CITUS_PACKAGE_SPEC} after ${attempt} attempts." >&2
+        exit 1
+    fi
+    echo "Package not indexed yet (attempt ${attempt}/${CITUS_INSTALL_RETRIES}); retrying..."
+    sleep "${CITUS_INSTALL_RETRY_DELAY}"
+    attempt=$((attempt + 1))
+done
 
 echo "PostgreSQL and Citus packages installed successfully."
