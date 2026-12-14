@@ -139,6 +139,46 @@ def _build_nightly_spec(
     )
 
 
+@dataclass(frozen=True)
+class CitusTag:
+    tag: str
+    raw_version: str
+    base_version: str
+    major: int
+    minor: int
+    patch: int
+    stage: str | None
+
+    @property
+    def is_prerelease(self) -> bool:
+        return self.stage is not None
+
+    @property
+    def release_tuple(self) -> tuple[int, int, int]:
+        return (self.major, self.minor, self.patch)
+
+
+def parse_citus_tag(tag_str: str) -> CitusTag:
+    cleaned = tag_str.strip()
+    match = RELEASE_RE.fullmatch(cleaned)
+    if not match or not match.group("v") or match.group("revision") or match.group("sep") == "-":
+        raise ValueError(
+            f"Unsupported Citus tag '{tag_str}'. Expected vX.Y.Z or vX.Y.Z_beta1."
+        )
+    major = int(match.group("major"))
+    minor = int(match.group("minor"))
+    patch = int(match.group("patch"))
+    return CitusTag(
+        tag=cleaned,
+        raw_version=cleaned[1:],
+        base_version=f"{major}.{minor}.{patch}",
+        major=major,
+        minor=minor,
+        patch=patch,
+        stage=match.group("stage"),
+    )
+
+
 def parse_pkgvars_text(text: str) -> dict[str, str]:
     values: dict[str, str] = {}
     for raw_line in text.splitlines():
