@@ -193,3 +193,39 @@ jobs:
       retry_attempts: 6
       retry_delay: 30
       smoke_only: true
+
+  # Docker decides whether to open a PR; see docker_release_policy.py in citusdata/tools.
+  dispatch_docker:
+    name: Notify citusdata/docker
+    needs: [read_pkgvars, build_package, verify_published_packages]
+    if: github.ref == format('refs/heads/{0}', inputs.main_branch)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout package commit
+        uses: actions/checkout@v6
+
+      - name: Generate GitHub App token for citusdata/docker
+        id: docker-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_KEY }}
+          owner: citusdata
+          repositories: docker
+
+      - name: Trigger docker update workflow
+        env:
+          GH_TOKEN: ${{ steps.docker-token.outputs.token }}
+          SOURCE_TAG: ${{ needs.read_pkgvars.outputs.source_tag }}
+          PACKAGE_REVISION: ${{ needs.read_pkgvars.outputs.package_revision }}
+        run: |
+          changelog_name=$(git log -1 --format=%an)
+          changelog_email=$(git log -1 --format=%ae)
+          gh workflow run update_version.yml \
+            --repo citusdata/docker \
+            --ref master \
+            -f source_tag="${SOURCE_TAG}" \
+            -f package_revision="${PACKAGE_REVISION}" \
+            -f force_docker=false \
+            -f changelog_name="${changelog_name}" \
+            -f changelog_email="${changelog_email}"
