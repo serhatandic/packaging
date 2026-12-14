@@ -8,23 +8,61 @@ env:
   PACKAGING_SECRET_KEY: ${{ secrets.PACKAGING_SECRET_KEY }}
   DOCKERHUB_USER_NAME: ${{ secrets.DOCKERHUB_USER_NAME }}
   DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
+
 on:
   push:
     branches:
       - "**"
   schedule:
-    - cron: "30 1 * * *"
+    # Quick install check Mon-Sat; full install and regression test on Sunday.
+    - cron: "30 1 * * 1-6"
+    - cron: "30 1 * * 0"
   workflow_dispatch:
+    inputs:
+      full_install_test:
+        description: "Run full install and regression tests instead of quick check"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  pin_citus_sha:
+    name: Pin Citus main SHA
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.citus_sha.outputs.sha }}
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_KEY }}
+          owner: citusdata
+
+      - name: Resolve Citus main SHA
+        id: citus_sha
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          sha=$(gh api repos/citusdata/citus/commits/main --jq .sha)
+          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+
   build_package:
-    name: Build package
-    # arm64 legs run on native ARM64 runners; amd64 stays on ubuntu-24.04.
+    name: Build package (${{ matrix.platform }} / ${{ matrix.arch }})
+    needs: pin_citus_sha
+    # arm64 builds run on native ARM64 runners; amd64 stays on ubuntu-24.04.
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    outputs:
+      citus_version: ${{ steps.nightly_version.outputs.citus_version }}
+      rpm_beta: ${{ steps.nightly_version.outputs.rpm_beta }}
     strategy:
       fail-fast: false
       matrix:
@@ -35,17 +73,22 @@ jobs:
           - ubuntu/jammy
           - ubuntu/noble
           - ubuntu/resolute
-        # arm64 debs are gated behind the DEB_BUILD_MULTI_ARCH repo variable
-        # (default OFF -> amd64 only, so the existing pipeline is unchanged).
-        arch: ${{ fromJSON(vars.DEB_BUILD_MULTI_ARCH == 'true' && '["amd64", "arm64"]' || '["amd64"]') }}
+        arch: >-
+          ${{ fromJSON(vars.DEB_BUILD_MULTI_ARCH == 'true'
+          && '["amd64", "arm64"]' || '["amd64"]') }}
         exclude:
-          # el/8 is an RPM target; arm64 RPM parity is out of scope here.
           - platform: el/8
             arch: arm64
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+
+      - name: Checkout build branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.MAIN_BRANCH }}
+          path: packaging
 
       - name: Generate GitHub App token
         id: app-token
@@ -56,65 +99,95 @@ jobs:
           owner: citusdata
 
       - name: Export App token to environment
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          echo "GH_TOKEN=${{ steps.app-token.outputs.token }}" >> "$GITHUB_ENV"
-          echo "GITHUB_TOKEN=${{ steps.app-token.outputs.token }}" >> "$GITHUB_ENV"
+          echo "GH_TOKEN=${APP_TOKEN}" >> "${GITHUB_ENV}"
+          echo "GITHUB_TOKEN=${APP_TOKEN}" >> "${GITHUB_ENV}"
 
-      # This step is to fetch the images unanonymously to have higher bandwidth
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+
+      - name: Pin Citus commit SHA in pkgvars
+        env:
+          CITUS_SHA: ${{ needs.pin_citus_sha.outputs.sha }}
+        run: |
+          python3 scripts/release_helpers.py pin-nightly-ref \
+            --pkgvars packaging/pkgvars \
+            --sha "${CITUS_SHA}"
+
+      # Fetch images authenticated to avoid anonymous Docker Hub rate limits.
       - name: Login to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USER_NAME }}
           password: ${{ secrets.DOCKERHUB_PASSWORD }}
 
-      - name: Clone tools branch
-        run: git clone -b v0.8.40 --depth=1  https://github.com/citusdata/tools.git tools
-
-      - name: Clone build branch
-        run: git clone -b "${MAIN_BRANCH}" --depth=1  https://github.com/citusdata/packaging.git packaging
-
-      - name: Install package dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libcurl4-openssl-dev libssl-dev python3-testresources
-
-      - name: Install python requirements
-        run: python -m pip install -r tools/packaging_automation/requirements.txt
-
-      # The arm64 builder/signer images are not published to Docker Hub yet, so
-      # build them natively in-job. "docker run" prefers a local image, so
-      # citus_package picks these up automatically; amd64 keeps pulling from Docker Hub.
       - name: Build arm64 builder image
         if: matrix.arch == 'arm64'
-        run: |
-          export TEST=true
-          export TARGET_PLATFORM="${PLATFORM/\//,}"
-          ./update_image
         env:
           PLATFORM: ${{ matrix.platform }}
+          TEST: "true"
+        run: |
+          export TARGET_PLATFORM="${PLATFORM/\//,}"
+          ./update_image
 
       - name: Build arm64 debsigner image
         if: matrix.arch == 'arm64'
         run: docker build -t citusdata/packaging:debsigner dockerfiles/debsigner
 
       - name: Build packages
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          python -m  tools.packaging_automation.citus_package \
-          --gh_token "${GH_TOKEN}" \
-          --platform "${{ matrix.platform }}" \
-          --build_type "nightly" \
-          --secret_key "${PACKAGING_SECRET_KEY}" \
-          --passphrase "${PACKAGING_PASSPHRASE}" \
-          --output_dir "$(pwd)/packages/" \
-          --input_files_dir "$(pwd)/packaging" \
-          --is_test
+          python3 -m tools.packaging_automation.citus_package \
+            --gh_token "${GH_TOKEN}" \
+            --platform "${PLATFORM}" \
+            --build_type nightly \
+            --secret_key "${PACKAGING_SECRET_KEY}" \
+            --passphrase "${PACKAGING_PASSPHRASE}" \
+            --output_dir "${GITHUB_WORKSPACE}/packages/" \
+            --input_files_dir "${GITHUB_WORKSPACE}/packaging" \
+            --is_test
 
       - name: Publish packages
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          python -m  tools.packaging_automation.upload_to_package_cloud \
-          --platform "${{ matrix.platform }}" \
-          --package_cloud_api_token "${PACKAGE_CLOUD_API_TOKEN}" \
-          --repository_name "${PACKAGE_CLOUD_REPO_NAME}" \
-          --output_file_path "$(pwd)/packages" \
-          --current_branch "${GITHUB_REF##*/}" \
-          --main_branch "develop"
+          python3 -m tools.packaging_automation.upload_to_package_cloud \
+            --platform "${PLATFORM}" \
+            --package_cloud_api_token "${PACKAGE_CLOUD_API_TOKEN}" \
+            --repository_name "${PACKAGE_CLOUD_REPO_NAME}" \
+            --output_file_path "${GITHUB_WORKSPACE}/packages" \
+            --current_branch "${GITHUB_REF_NAME}" \
+            --main_branch develop \
+            --skip_existing
+
+      # Capture the built nightly version on a single matrix entry so only that
+      # entry writes the job outputs (other entries leave them empty).
+      - name: Capture nightly package version
+        id: nightly_version
+        if: >-
+          github.ref == 'refs/heads/develop'
+          && matrix.platform == 'el/8'
+          && matrix.arch == 'amd64'
+        run: |
+          python3 scripts/release_helpers.py capture-nightly-version \
+            --packages-dir "${GITHUB_WORKSPACE}/packages" \
+            --github-output "${GITHUB_OUTPUT}"
+
+  test_nightlies:
+    name: Test published nightly packages
+    needs: [pin_citus_sha, build_package]
+    if: github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/test-package-installation.yml
+    with:
+      citus_version: ${{ needs.build_package.outputs.citus_version }}
+      channel: community-nightlies
+      source_branch: all-citus
+      checkout_ref: develop
+      retry_attempts: 6
+      retry_delay: 30
+      smoke_only: ${{ github.event.schedule != '30 1 * * 0' && inputs.full_install_test != true }}
+      rpm_beta: ${{ needs.build_package.outputs.rpm_beta == 'true' }}
+      citus_git_ref: ${{ needs.pin_citus_sha.outputs.sha }}
